@@ -54,7 +54,7 @@ fn save_accounts(accounts: &[LinkedAccount]) -> Result<()> {
     Ok(())
 }
 
-/// Synchronisiert alle Twitch-Accounts in die GlobalSettings des Plugins und benachrichtigt es live.
+/// Synch all Twitch-Accounts in GlobalSettings from the Plugins and call it live.
 pub async fn sync_twitch_global_settings(target_plugin_uuid: Option<&str>) -> Result<()> {
     let twitch_accounts: Vec<serde_json::Value> = load_accounts()
     .into_iter()
@@ -113,7 +113,7 @@ pub async fn sync_twitch_global_settings(target_plugin_uuid: Option<&str>) -> Re
     Ok(())
 }
 
-/// Startet den Twitch-OAuth-Flow (kann aus dem PI via `addAccount` oder aus der Svelte-UI gerufen werden).
+/// Start the Twitch-OAuth-Flow
 pub async fn start_twitch_oauth(target_plugin_uuid: Option<String>) -> Result<()> {
     let encoded_redirect = urlencoding::encode(TWITCH_REDIRECT_URI);
     let encoded_scopes = urlencoding::encode(TWITCH_SCOPES);
@@ -148,7 +148,6 @@ async fn run_oauth_callback_server(target_plugin_uuid: Option<String>) -> Result
 
     while std::time::Instant::now() < deadline {
         let req = tokio::task::spawn_blocking({
-            // tiny_http recv_timeout wartet kurz und blockiert nicht ewig
             let server_ptr = &server as *const tiny_http::Server as usize;
             move || unsafe { &*(server_ptr as *const tiny_http::Server) }.recv_timeout(std::time::Duration::from_millis(500))
         })
@@ -158,8 +157,6 @@ async fn run_oauth_callback_server(target_plugin_uuid: Option<String>) -> Result
         let url = request.url().to_string();
 
         if url.starts_with("/auth/callback/twitch") {
-            // Der Implicit-Flow liefert #access_token=... im URL-Fragment (nur im Browser sichtbar).
-            // Diese Seite liest das Fragment aus und schickt es sofort an /auth/token weiter.
             let html = r#"<!doctype html>
             <html><head><meta charset="utf-8"><title>OpenDeck Twitch Auth</title></head>
             <body style="font-family:sans-serif;background:#171717;color:#e5e5e5;display:flex;align-items:center;justify-content:center;height:100vh;">
@@ -243,7 +240,6 @@ async fn complete_twitch_login(token: &str, target_plugin_uuid: Option<&str>) ->
     Ok(())
 }
 
-/// Wird vom Property Inspector via `{"event": "addAccount", "context": "..."}` aufgerufen.
 pub async fn handle_pi_add_account(event: crate::events::inbound::ContextEvent<String>) -> Result<()> {
     let plugin_uuid = if let Ok(ctx) = ActionContext::from_str(&event.context)
     && let Some(instance) = get_instance(&ctx, &acquire_locks().await).await?
