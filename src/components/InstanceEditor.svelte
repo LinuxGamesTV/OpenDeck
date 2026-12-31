@@ -5,6 +5,7 @@
 	import { renderImage, resizeImage } from "$lib/rendererHelper";
 
 	import { invoke } from "@tauri-apps/api/core";
+	import { getCurrentWebview } from "@tauri-apps/api/webview";
 	import { onMount } from "svelte";
 
 	export let instance: ActionInstance;
@@ -39,13 +40,50 @@
 			let result = reader.result?.toString();
 			if (result) {
 				let resized = await resizeImage(result);
-				if (resized) instance.states[state].image = resized;
-				else instance.states[state].image = result;
+				if (resized) instance.states[state].image_override = resized;
+				else instance.states[state].image_override = result;
 			}
 		};
 
 		reader.readAsDataURL(file);
 	}
+
+	let dragActive = false;
+
+	// WebKitGTK doesn't expose dropped files to the frontend, so Tauri's native drag and drop is enabled on Linux only,
+	// as it prevents HTML5 drag and drop from working on other platforms. The position is already in CSS pixels on Linux.
+	function isOverIcon(position: { x: number; y: number }) {
+		return !!document.elementFromPoint(position.x, position.y)?.closest("[data-drop-icon]");
+	}
+
+	async function setImageFromPath(path: string) {
+		try {
+			const dataUrl = await invoke<string>("read_image_file", { path });
+			const resized = await resizeImage(dataUrl);
+			if (instance.states[state]) instance.states[state].image_override = resized ?? dataUrl;
+		} catch (error) {
+			console.error("Could not read the dropped image", error);
+		}
+	}
+
+	onMount(() => {
+		let unlisten: (() => void) | undefined;
+		getCurrentWebview()
+			.onDragDropEvent((event) => {
+				const payload = event.payload;
+				if (payload.type === "leave") {
+					dragActive = false;
+				} else if (payload.type === "over") {
+					dragActive = isOverIcon(payload.position);
+				} else if (payload.type === "drop") {
+					const overIcon = isOverIcon(payload.position);
+					dragActive = false;
+					if (overIcon && payload.paths?.length) setImageFromPath(payload.paths[0]);
+				}
+			})
+			.then((un) => (unlisten = un));
+		return () => unlisten?.();
+	});
 
 	function update(instance: ActionInstance) {
 		bold = instance.states[state].style.includes("Bold");
@@ -78,6 +116,10 @@
 	<div class="flex flex-row mx-1">
 		<div class="flex flex-col justify-center items-center mt-2 mb-1">
 			<button
+				data-drop-icon
+				class="rounded-md transition-shadow"
+				class:ring-2={dragActive}
+				class:ring-blue-500={dragActive}
 				on:click={(event) => {
 					if (event.ctrlKey) return;
 					fileInput.click();
@@ -89,7 +131,10 @@
 				on:drop={handleDrop}
 				on:contextmenu={(event) => {
 					event.preventDefault();
-					instance.states[state].image = instance.action.states[state]?.image ?? instance.action.icon;
+					if (instance.states[state].image_override) instance.states[state].image_override = null;
+					// Support further resetting the base image to the manifest value as a migration path
+					// for profiles where the base image and user override image were indistinguishable.
+					else instance.states[state].image = instance.action.states[state]?.image ?? instance.action.icon;
 				}}
 				title={$t("instance_editor.image.hint")}
 				aria-label={$t("instance_editor.image.hint")}
@@ -173,7 +218,7 @@
 						if (!context) return;
 						context.fillStyle = solidColourInput.value;
 						context.fillRect(0, 0, canvas.width, canvas.height);
-						instance.states[state].image = canvas.toDataURL("image/png");
+						instance.states[state].image_override = canvas.toDataURL("image/png");
 					}}
 				/>
 			</button>
@@ -191,8 +236,8 @@
 					let result = reader.result?.toString();
 					if (result) {
 						let resized = await resizeImage(result);
-						if (resized) instance.states[state].image = resized;
-						else instance.states[state].image = result;
+						if (resized) instance.states[state].image_override = resized;
+						else instance.states[state].image_override = result;
 					}
 				};
 
@@ -204,8 +249,8 @@
 			<div class="flex flex-row items-center space-x-2">
 				<label for="editor-text">{$t("instance_editor.text")}</label>
 				<textarea
-					bind:value={instance.states[state].text}
-					placeholder={instance.action.states[state]?.text || instance.action.name}
+					bind:value={instance.states[state].text_override}
+					placeholder={instance.states[state].text}
 					rows="1"
 					class="w-full px-1 text-neutral-300 bg-neutral-600 border border-neutral-500 rounded-lg resize-none"
 					id="editor-text"

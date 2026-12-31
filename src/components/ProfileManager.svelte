@@ -15,6 +15,7 @@
 	import { invoke } from "@tauri-apps/api/core";
 	import { listen } from "@tauri-apps/api/event";
 	import { message } from "@tauri-apps/plugin-dialog";
+	import { onDestroy } from "svelte";
 
 	let folders: { [name: string]: string[] } = {};
 	let value: string;
@@ -35,14 +36,18 @@
 	getProfiles(device);
 
 	export let profile: Profile;
+	let switchSeq = 0;
 	export async function setProfile(id: string) {
 		if (!device || !id) return;
 		if (value != id) {
 			value = id;
 			return;
 		}
+		const seq = ++switchSeq;
 		await invoke("set_selected_profile", { device: device.id, id });
-		profile = await invoke("get_selected_profile", { device: device.id });
+		const selected: Profile = await invoke("get_selected_profile", { device: device.id });
+		if (seq != switchSeq) return;
+		profile = selected;
 
 		let folder = id.includes("/") ? id.split("/")[0] : "";
 		if (folders[folder]) {
@@ -162,6 +167,8 @@
 		applicationProfiles = await invoke("get_application_profiles");
 	})();
 	listen("applications", ({ payload }: { payload: string[] }) => (applications = payload));
+	$: invoke("set_application_manager_open", { open: showApplicationManager });
+	onDestroy(() => invoke("set_application_manager_open", { open: false }));
 	let applicationsAddAppName: string = "opendeck_select_application";
 	let applicationsAddProfile: string = "opendeck_select_profile";
 	$: {
@@ -305,10 +312,12 @@
 </Popup>
 
 <Popup show={showApplicationManager} label={$t("profile_manager.application_profiles")}>
-	<button class="mr-1 float-right text-xl text-neutral-300" on:click={() => (showApplicationManager = false)} aria-label={$t("settings.close")}>✕</button>
-	<h2 class="text-xl font-semibold text-neutral-300">{device.name}</h2>
-	<span class="text-sm text-neutral-400">{$t("profile_manager.application_profiles.hint.1")}</span>
-	<span class="text-sm text-neutral-400">{$t("profile_manager.application_profiles.hint.2")}</span>
+	<svelte:fragment slot="header">
+		<button class="mr-1 float-right text-xl text-neutral-300" on:click={() => (showApplicationManager = false)} aria-label={$t("settings.close")}>✕</button>
+		<h2 class="text-xl font-semibold text-neutral-300">{device.name}</h2>
+		<span class="text-sm text-neutral-400">{$t("profile_manager.application_profiles.hint.1")}</span>
+		<span class="text-sm text-neutral-400">{$t("profile_manager.application_profiles.hint.2")}</span>
+	</svelte:fragment>
 
 	<table class="w-full text-neutral-300 divide-y divide-neutral-500!">
 		{#each Object.entries(applicationProfiles).sort( (a, b) => (a[0] == "opendeck_default" ? -1 : b[0] == "opendeck_default" ? 1 : a[0].localeCompare(b[0])), ) as [appName, devices]}

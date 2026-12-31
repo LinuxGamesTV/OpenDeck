@@ -5,6 +5,7 @@
 	import FileArrowUp from "phosphor-svelte/lib/FileArrowUp";
 	import Gear from "phosphor-svelte/lib/Gear";
 	import MagnifyingGlass from "phosphor-svelte/lib/MagnifyingGlass";
+	import Robot from "phosphor-svelte/lib/Robot";
 	import Trash from "phosphor-svelte/lib/Trash";
 	import WarningCircle from "phosphor-svelte/lib/WarningCircle";
 	import ListedPlugin from "./ListedPlugin.svelte";
@@ -79,6 +80,9 @@
 		author: string;
 		repository: string;
 		download_url: string | undefined;
+		flags?: {
+			ai_assisted?: boolean;
+		};
 	};
 	async function installPluginGitHub(id: string, plugin: GitHubPlugin) {
 		if (plugin.download_url) {
@@ -237,10 +241,12 @@
 />
 
 <Popup show={showPopup} label={$t("plugin_manager.title")}>
-	<button class="mr-2 my-1 float-right text-xl text-neutral-300" on:click={() => (showPopup = false)} aria-label={$t("settings.close")}>✕</button>
-	<h2 class="m-2 font-semibold text-xl text-neutral-300">{$t("plugin_manager.title")}</h2>
+	<svelte:fragment slot="header">
+		<button class="mr-2 my-1 float-right text-xl text-neutral-300" on:click={() => (showPopup = false)} aria-label={$t("settings.close")}>✕</button>
+		<h2 class="m-2 font-semibold text-xl text-neutral-300">{$t("plugin_manager.title")}</h2>
+	</svelte:fragment>
 
-	<h2 class="mx-2 mt-6 mb-2 text-lg text-neutral-400">{$t("plugin_manager.installed")}</h2>
+	<h2 class="mx-2 mt-4 mb-2 text-lg text-neutral-400">{$t("plugin_manager.installed")}</h2>
 	<div class="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
 		<!-- prettier-ignore -->
 		{#each installed.sort((a, b) =>
@@ -341,6 +347,15 @@
 					action={() => (openDetailsView = id)}
 					actionLabel={$t("plugin_manager.view_details")}
 				>
+					<svelte:fragment slot="subtitle">
+						<span>
+							{plugin.author}
+							{#if plugin.flags?.ai_assisted}
+								<Robot size="1em" class="inline align-text-bottom text-yellow-500" />
+							{/if}
+						</span>
+					</svelte:fragment>
+
 					<ArrowSquareOut size="24" class="text-neutral-400" />
 				</ListedPlugin>
 			{/each}
@@ -399,7 +414,7 @@
 					});
 				}}
 				actionLabel={$t("plugin_details.install")}
-				secondaryAction={() => window.open("https://tacto.live")}
+				secondaryAction={() => window.open("https://tacto.live/?utm_source=opendeck&utm_medium=app&utm_campaign=opendeck&utm_content=plugin_manager")}
 				secondaryActionLabel={$t("plugin_manager.visit_website")}
 			>
 				<svelte:fragment slot="secondary">

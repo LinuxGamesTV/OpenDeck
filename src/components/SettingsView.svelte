@@ -5,7 +5,6 @@
 	import Heart from "phosphor-svelte/lib/Heart";
 	import Scroll from "phosphor-svelte/lib/Scroll";
 	import Star from "phosphor-svelte/lib/Star";
-	import Popup from "./Popup.svelte";
 	import Tooltip from "./Tooltip.svelte";
 
 	import { t } from "$lib/i18n";
@@ -15,6 +14,7 @@
 	import { invoke } from "@tauri-apps/api/core";
 	import { listen } from "@tauri-apps/api/event";
 	import { message } from "@tauri-apps/plugin-dialog";
+
 
 	let showPopup: boolean;
 	let buildInfo: string;
@@ -50,34 +50,25 @@
 	}
 </script>
 
-<button
-	class="px-3 py-1 text-sm text-neutral-300 bg-neutral-700 hover:bg-neutral-600 transition-colors border border-neutral-600 rounded-lg"
-	on:click={() => (showPopup = true)}
->
-	{$t("settings.button")}
-</button>
+<div>
 
-<svelte:window
-	on:keydown={(event) => {
-		if (event.key == "Escape") showPopup = false;
-	}}
-/>
+		<h2 class="m-2 font-semibold text-xl text-neutral-300">{$t("settings.button")}</h2>
 
-<Popup show={showPopup} label={$t("settings.button")}>
-	<button class="mr-2 my-1 float-right text-xl text-neutral-300" on:click={() => (showPopup = false)} aria-label={$t("settings.close")}>✕</button>
-	<h2 class="m-2 font-semibold text-xl text-neutral-300">{$t("settings.button")}</h2>
 	{#if $settings}
-		<div class="flex flex-row items-center m-2 space-x-2">
+		<div class="flex flex-row items-center mx-2 mb-2 space-x-2">
 			<label for="settings-language" class="text-neutral-400">{$t("settings.language")}</label>
 			<div class="select-wrapper">
-				<select bind:value={$settings.language} class="w-32" id="settings-language">
+				<select bind:value={$settings.language} class="w-auto pr-10!" id="settings-language">
+					<option value="de">Deutsch</option>
 					<option value="en">English</option>
 					<option value="es">Español</option>
-					<option value="zh_CN">中文</option>
 					<option value="fr">Français</option>
-					<option value="de">Deutsch</option>
+					<option value="pt_BR">Português (Brasil)</option>
+					<option value="sv">Svenska</option>
+					<option value="uk">Українська</option>
+					<option value="zh_CN">中文</option>
 					<option value="ja">日本語</option>
-					<option value="ko">韓国語</option>
+					<option value="ko">한국어</option>
 				</select>
 			</div>
 			<Tooltip>
@@ -202,18 +193,5 @@
 		<span class="text-xs text-neutral-400">
 			{@html buildInfo}
 		</span>
-		<div class="absolute bottom-6 flex flex-row items-center text-sm text-neutral-400">
-			<span class="mr-1">
-				{$t("settings.footer.1")}
-				<button on:click={() => invoke("open_url", { url: "https://github.com/nekename/OpenDeck" })} class="underline">{$t("settings.footer.2")}</button>
-			</span>
-			<Star weight="fill" fill="yellow" />
-			<span class="mx-1">
-				{$t("settings.footer.3")}
-				<button on:click={() => invoke("open_url", { url: "https://github.com/sponsors/nekename" })} class="underline">{$t("settings.footer.4")}</button>
-			</span>
-			<Heart weight="fill" fill="fuchsia" />
-			<span class="ml-1">{$t("settings.footer.5")}</span>
-		</div>
 	</div>
-</Popup>
+</div>

@@ -8,6 +8,7 @@ use serde_inline_default::serde_inline_default;
 
 use anyhow::{Result, bail};
 use dashmap::DashMap;
+use streamdeck_strip_render::{get_incremental_renderer, strip_renderer::StripRenderer};
 use tauri::Manager;
 use tokio::sync::RwLock;
 
@@ -63,14 +64,24 @@ pub fn is_flatpak() -> bool {
 	var("FLATPAK_ID").is_ok() || var("container").map(|x| x.to_lowercase().trim() == "flatpak").unwrap_or(false)
 }
 
+/// Restart the application.
+pub fn restart(app: &tauri::AppHandle) -> ! {
+	#[cfg(windows)]
+	futures::executor::block_on(tokio::task::unconstrained(crate::plugins::deactivate_plugins()));
+
+	app.restart()
+}
+
 /// Convert an icon specified in a plugin manifest to its full path.
 pub fn convert_icon(path: String) -> String {
 	if Path::new(&(path.clone() + ".svg")).exists() {
 		path + ".svg"
 	} else if Path::new(&(path.clone() + "@2x.png")).exists() {
 		path + "@2x.png"
-	} else {
+	} else if Path::new(&(path.clone() + ".png")).exists() {
 		path + ".png"
+	} else {
+		path
 	}
 }
 
@@ -119,6 +130,9 @@ pub struct ActionState {
 	#[serde(alias = "Image")]
 	pub image: String,
 	// Note: this is not a real manifest property; it is only used internally.
+	#[serde(alias = "ImageOverride")]
+	pub image_override: Option<String>,
+	// Note: this is not a real manifest property; it is only used internally.
 	#[serde(alias = "ImageScale")]
 	pub image_scale: u8,
 	// Note: this is not a real manifest property; it is only used internally.
@@ -128,6 +142,9 @@ pub struct ActionState {
 	pub name: String,
 	#[serde(alias = "Title")]
 	pub text: String,
+	// Note: this is not a real manifest property; it is only used internally.
+	#[serde(alias = "TitleOverride")]
+	pub text_override: Option<String>,
 	#[serde(alias = "ShowTitle")]
 	pub show: bool,
 	#[serde(alias = "TitleColor")]
@@ -154,10 +171,12 @@ impl Default for ActionState {
 	fn default() -> Self {
 		Self {
 			image: "actionDefaultImage".to_owned(),
+			image_override: None,
 			image_scale: 100,
 			background_colour: "#000000".to_owned(),
 			name: String::new(),
 			text: String::new(),
+			text_override: None,
 			show: true,
 			colour: "#FFFFFF".to_owned(),
 			stroke_colour: "#000000".to_owned(),
@@ -248,9 +267,8 @@ pub struct Encoder {
 	pub layout: String,
 
 	// Note: this is not a real manifest property; it is only used internally.
-	#[serde_inline_default(serde_json::Value::Null)]
-	#[serde(skip_serializing)]
-	pub layout_parsed: serde_json::Value,
+	#[serde(skip)]
+	pub layout_parsed: Option<StripRenderer>,
 }
 
 pub fn initialise_encoder_layout(action: &mut Action, layout: Option<String>) -> Result<(), anyhow::Error> {
@@ -267,23 +285,27 @@ pub fn initialise_encoder_layout(action: &mut Action, layout: Option<String>) ->
 		let plugin_dir = config_dir().join("plugins").join(&action.plugin);
 		let layout_file = plugin_dir.join(&load_layout);
 
+		let Ok(plugin_dir) = plugin_dir.canonicalize() else {
+			bail!("Failed to canonicalize plugin directory: {}", plugin_dir.display());
+		};
+
 		match layout_file.canonicalize() {
 			Ok(resolved) if resolved.starts_with(&plugin_dir) => resolved.to_string_lossy().into_owned(),
 			Ok(_) => {
-				encoder.layout_parsed = serde_json::Value::Null;
+				encoder.layout_parsed = None;
 				bail!("Encoder layout path escapes plugin directory: {}", load_layout);
 			}
 			Err(error) => {
-				encoder.layout_parsed = serde_json::Value::Null;
+				encoder.layout_parsed = None;
 				bail!("Failed to canonicalize encoder layout path {}: {}", load_layout, error);
 			}
 		}
 	};
 
 	match load_encoder_layout(&layout) {
-		Ok(parsed) => encoder.layout_parsed = parsed,
+		Ok(parsed) => encoder.layout_parsed = Some(get_incremental_renderer(parsed, None)?),
 		Err(error) => {
-			encoder.layout_parsed = serde_json::Value::Null;
+			encoder.layout_parsed = None;
 			bail!("Failed to load encoder layout {}: {}", load_layout, error)
 		}
 	}
@@ -435,6 +457,9 @@ pub struct Profile {
 	pub sliders: Vec<Option<ActionInstance>>,
 	#[serde(default)]
 	pub infobars: Vec<Option<ActionInstance>>,
+
+	#[serde(skip)]
+	pub stale: bool,
 }
 
 /// A map of category names to a list of actions in that category.

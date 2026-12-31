@@ -68,13 +68,21 @@ pub enum InboundEventType {
 	SendToPlugin(ContextAndPayloadEvent<serde_json::Value>),
 	SwitchProfile(misc::SwitchProfileEvent),
 	DeviceBrightness(misc::DeviceBrightnessEvent),
+	AddAccount(ContextEvent<String>),
 }
 
 pub async fn process_incoming_message(data: Result<Message, Error>, uuid: &str, skip_auth: bool) {
 	if let Ok(Message::Text(text)) = data {
 		let decoded: InboundEventType = match serde_json::from_str(&text) {
 			Ok(event) => event,
-			Err(_) => return,
+			Err(error) => {
+				if uuid.is_empty() {
+					warn!("Failed to decode incoming event: {}", error);
+				} else {
+					warn!("Failed to decode incoming event from plugin {}: {}", uuid, error);
+				}
+				return;
+			}
 		};
 
 		if !(uuid.is_empty() && skip_auth) {
@@ -110,6 +118,26 @@ pub async fn process_incoming_message(data: Result<Message, Error>, uuid: &str, 
 			{
 				return;
 			}
+
+			if let Some(device_id) = match &decoded {
+				InboundEventType::RegisterDevice(event) => Some(&event.payload.id),
+				InboundEventType::DeregisterDevice(event) => Some(&event.payload),
+				InboundEventType::RerenderImages(event) => Some(&event.payload),
+				InboundEventType::KeyDown(event) => Some(&event.payload.device),
+				InboundEventType::KeyUp(event) => Some(&event.payload.device),
+				InboundEventType::EncoderChange(event) => Some(&event.payload.device),
+				InboundEventType::EncoderDown(event) => Some(&event.payload.device),
+				InboundEventType::EncoderUp(event) => Some(&event.payload.device),
+				InboundEventType::TouchscreenPress(event) => Some(&event.payload.device),
+				_ => None,
+			} {
+				let Some(namespace) = device_id.get(..2) else {
+					return;
+				};
+				if Some(uuid) != crate::plugins::DEVICE_NAMESPACES.read().await.get(namespace).map(|x| x.as_str()) {
+					return;
+				}
+			}
 		}
 
 		if let Err(error) = match decoded {
@@ -139,6 +167,7 @@ pub async fn process_incoming_message(data: Result<Message, Error>, uuid: &str, 
 			InboundEventType::SendToPlugin(_) => Ok(()),
 			InboundEventType::SwitchProfile(event) => misc::switch_profile(event).await,
 			InboundEventType::DeviceBrightness(event) => misc::device_brightness(event).await,
+			InboundEventType::AddAccount(_) => Ok(()),
 		} && !error.to_string().contains("closed connection")
 		{
 			warn!("Failed to process incoming event from plugin: {}", error);
@@ -150,7 +179,10 @@ pub async fn process_incoming_message_pi(data: Result<Message, Error>, uuid: &st
 	if let Ok(Message::Text(text)) = data {
 		let decoded: InboundEventType = match serde_json::from_str(&text) {
 			Ok(event) => event,
-			Err(_) => return,
+			Err(error) => {
+				warn!("Failed to decode incoming event from property inspector {}: {}", uuid, error);
+				return;
+			}
 		};
 
 		if let Some(context) = match &decoded {
@@ -159,6 +191,7 @@ pub async fn process_incoming_message_pi(data: Result<Message, Error>, uuid: &st
 			InboundEventType::SetGlobalSettings(event) => Some(event.context.clone()),
 			InboundEventType::GetGlobalSettings(event) => Some(event.context.clone()),
 			InboundEventType::SendToPlugin(event) => Some(event.context.to_string()),
+			InboundEventType::AddAccount(event) => Some(event.context.to_string()),
 			_ => None,
 		} && context != uuid
 		{
@@ -173,6 +206,7 @@ pub async fn process_incoming_message_pi(data: Result<Message, Error>, uuid: &st
 			InboundEventType::OpenUrl(event) => misc::open_url(event).await,
 			InboundEventType::LogMessage(event) => misc::log_message(None, event).await,
 			InboundEventType::SendToPlugin(event) => property_inspector::send_to_plugin(event).await,
+			InboundEventType::AddAccount(event) => crate::accounts::handle_pi_add_account(event).await,
 			_ => Ok(()),
 		} && !error.to_string().contains("closed connection")
 		{

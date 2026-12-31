@@ -18,7 +18,7 @@ fn mime(extension: &str) -> String {
 pub async fn init_webserver(prefix: PathBuf) {
 	let prefix = prefix.canonicalize().unwrap();
 	let server = {
-		let listener = std::net::TcpListener::bind(format!("0.0.0.0:{}", *super::PORT_BASE + 2)).unwrap();
+		let listener = std::net::TcpListener::bind(format!("127.0.0.1:{}", *super::PORT_BASE + 2)).unwrap();
 
 		#[cfg(windows)]
 		{
@@ -32,7 +32,11 @@ pub async fn init_webserver(prefix: PathBuf) {
 	};
 
 	for request in server.incoming_requests() {
-		let mut url = urlencoding::decode(request.url()).unwrap().into_owned();
+		let Ok(url) = urlencoding::decode(request.url()) else {
+			let _ = request.respond(Response::empty(400));
+			continue;
+		};
+		let mut url = url.into_owned();
 		if url.contains('?') {
 			url = url.split_once('?').unwrap().0.to_owned();
 		}

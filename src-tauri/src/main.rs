@@ -4,12 +4,14 @@
 mod application_watcher;
 mod device_sleep;
 mod elgato;
+mod encoder_layouts;
 mod events;
 mod plugins;
 mod power_events;
 mod shared;
 mod store;
 mod zip_extract;
+mod accounts;
 
 mod built_info {
 	include!(concat!(env!("OUT_DIR"), "/built.rs"));
@@ -19,6 +21,8 @@ use events::frontend;
 use shared::PRODUCT_NAME;
 
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use tauri::{
 	AppHandle, Builder, Manager, WindowEvent,
@@ -28,6 +32,9 @@ use tauri::{
 use tauri_plugin_log::{Target, TargetKind};
 
 static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+// Setup can return before the Aptabase plugin is registered, and flushing an unregistered client panics on exit.
+static APTABASE_REGISTERED: AtomicBool = AtomicBool::new(false);
+const SAVE_PROBE: Duration = Duration::from_secs(30);
 
 fn show_window(app: &AppHandle) -> Result<(), tauri::Error> {
 	#[cfg(target_os = "macos")]
@@ -69,10 +76,12 @@ async fn main() {
 		.invoke_handler(tauri::generate_handler![
 			frontend::restart,
 			frontend::get_devices,
+			frontend::read_image_file,
 			frontend::get_port_base,
 			frontend::get_categories,
 			frontend::get_localisations,
 			frontend::get_applications,
+			frontend::set_application_manager_open,
 			frontend::get_application_profiles,
 			frontend::set_application_profiles,
 			frontend::get_fonts,
@@ -80,6 +89,7 @@ async fn main() {
 			frontend::instances::move_instance,
 			frontend::instances::remove_instance,
 			frontend::instances::set_state,
+			frontend::instances::set_child_delay,
 			frontend::instances::update_image,
 			frontend::instances::trigger_virtual_press,
 			frontend::profiles::get_profiles,
@@ -102,6 +112,9 @@ async fn main() {
 			frontend::settings::get_build_info,
 			frontend::settings::backup_config_directory,
 			frontend::settings::restore_config_directory,
+			accounts::get_accounts,
+			accounts::add_twitch_account,
+			accounts::remove_account,
 		])
 		.setup(|app| {
 			APP_HANDLE.set(app.handle().clone()).unwrap();
@@ -115,6 +128,20 @@ async fn main() {
 				let _ = hide_window(app.handle());
 			}
 
+			// WebKitGTK under-accounts SVG images in its memory cache, so drawing many unique SVG key images grows
+			// the web process by up to ~1 GB before the cache is pruned (https://bugs.webkit.org/show_bug.cgi?id=333413).
+			// The DocumentViewer cache model keeps no unused ("dead") resources in the memory cache, which keeps the
+			// web process flat; images that are no longer in use are simply loaded and decoded again when needed.
+			#[cfg(target_os = "linux")]
+			if let Some(window) = app.get_webview_window("main") {
+				let _ = window.with_webview(|webview| {
+					use webkit2gtk::{CacheModel, WebContextExt, WebViewExt};
+					if let Some(context) = webview.inner().context() {
+						context.set_cache_model(CacheModel::DocumentViewer);
+					}
+				});
+			}
+
 			let old = app.path().config_dir().unwrap().join("com.amansprojects.opendeck");
 			if old.exists() {
 				let _ = std::fs::rename(old, app.path().app_config_dir().unwrap());
@@ -124,7 +151,10 @@ async fn main() {
 			use std::cmp::Ordering;
 			use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 			let current_version = semver::Version::parse(built_info::PKG_VERSION)?;
-			let settings_version = semver::Version::parse(&settings.value.version)?;
+			let settings_version = semver::Version::parse(&settings.value.version).unwrap_or_else(|error| {
+				log::warn!("Failed to parse version {} from settings: {error}", settings.value.version);
+				semver::Version::new(0, 0, 0)
+			});
 			let cmp = (current_version.major, current_version.minor).cmp(&(settings_version.major, settings_version.minor));
 			match cmp {
 				Ordering::Less => {
@@ -143,7 +173,9 @@ async fn main() {
 				Ordering::Greater => {
 					let old_version = settings.value.version.clone();
 					settings.value.version = built_info::PKG_VERSION.to_owned();
-					settings.save()?;
+					if let Err(error) = settings.save() {
+						log::error!("Failed to save settings: {error}");
+					}
 					if old_version == "0.0.0" {
 						app.dialog()
 							.message(format!(
@@ -187,6 +219,7 @@ If you have already donated, thank you so much for your support!"#,
 					})
 					.build(),
 			)?;
+			APTABASE_REGISTERED.store(true, std::sync::atomic::Ordering::Relaxed);
 			let _ = app.track_event("app_started", None);
 
 			tokio::spawn(async {
@@ -195,7 +228,20 @@ If you have already donated, thank you so much for your support!"#,
 					tokio::time::sleep(std::time::Duration::from_secs(10)).await;
 				}
 			});
+
+			tokio::spawn(async {
+				loop {
+					tokio::time::sleep(SAVE_PROBE).await;
+					if let Err(error) = store::profiles::flush_stale_profiles().await {
+						log::error!("Failed to flush stale profiles: {error}");
+					}
+				}
+			});
+
 			plugins::initialise_plugins();
+			tokio::spawn(async {
+				let _ = accounts::sync_twitch_global_settings(None).await;
+			});
 			application_watcher::init_application_watcher();
 			device_sleep::init_device_sleep();
 			power_events::init_power_events();
@@ -229,7 +275,7 @@ If you have already donated, thank you so much for your support!"#,
 					let _ = match event.id().as_ref() {
 						"show" => show_window(app),
 						"hide" => hide_window(app),
-						"restart" => app.restart(),
+						"restart" => shared::restart(app),
 						"quit" => {
 							app.exit(0);
 							Ok(())
@@ -254,14 +300,16 @@ If you have already donated, thank you so much for your support!"#,
 					.await?
 					.json::<serde_json::Value>()
 					.await?;
-				let tag_name = res.get("tag_name").unwrap().as_str().unwrap();
-				if semver::Version::parse(built_info::PKG_VERSION)?.cmp(&semver::Version::parse(&tag_name[1..])?) == Ordering::Less {
+				let Some(tag_name) = res.get("tag_name").and_then(|v| v.as_str()) else {
+					return Err(anyhow::anyhow!("no tag name in latest release response"));
+				};
+				if semver::Version::parse(built_info::PKG_VERSION)?.cmp(&semver::Version::parse(tag_name.get(1..).unwrap_or_default())?) == Ordering::Less {
 					let app = APP_HANDLE.get().unwrap();
 					app.dialog()
 						.message(format!(
 							"A new version of {PRODUCT_NAME}, {}, is available.\nUpdate description:\n\n{}",
 							tag_name,
-							res.get("body").map(|v| v.as_str().unwrap()).unwrap_or("No description").trim()
+							res.get("body").and_then(|v| v.as_str()).unwrap_or("No description").trim()
 						))
 						.title(format!("{PRODUCT_NAME} update available"))
 						.show(|_| ());
@@ -377,11 +425,30 @@ If you have already donated, thank you so much for your support!"#,
 
 	app.run(|app, event| {
 		if let tauri::RunEvent::Exit = event {
+			futures::executor::block_on(tokio::task::unconstrained(async {
+				let device_ids = shared::DEVICES.iter().filter(|entry| !entry.id.starts_with("sd-")).map(|entry| entry.id.clone()).collect::<Vec<_>>();
+				for id in device_ids {
+					let _ = events::outbound::devices::clear_screen(id).await;
+				}
+			}));
+
 			#[cfg(windows)]
-			futures::executor::block_on(plugins::deactivate_plugins());
+			{
+				std::thread::sleep(std::time::Duration::from_millis(750));
+				futures::executor::block_on(tokio::task::unconstrained(plugins::deactivate_plugins()));
+			}
+
+			let flush_future = store::profiles::flush_stale_profiles();
+			match futures::executor::block_on(tokio::task::unconstrained(flush_future)) {
+				Ok(_) => log::info!("Successfully flushed all stale profiles on exit"),
+				Err(error) => log::error!("Failed to flush stale profiles on exit: {error}"),
+			}
+
 			tokio::spawn(elgato::reset_devices());
-			use tauri_plugin_aptabase::EventTracker;
-			app.flush_events_blocking();
+			if APTABASE_REGISTERED.load(std::sync::atomic::Ordering::Relaxed) {
+				use tauri_plugin_aptabase::EventTracker;
+				app.flush_events_blocking();
+			}
 		}
 	});
 }
